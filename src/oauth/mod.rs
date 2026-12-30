@@ -20,8 +20,39 @@ use crate::app::App;
 pub use authorize::{Connection, Consent, connections, consent, decide, disconnect};
 pub use bearer::{Access, require_token};
 
-pub const READ: &str = "read";
-pub const READ_WRITE: &str = "read write";
+/// What a client can do. All clients can read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rights {
+    pub write: bool,
+    /// Publishing shows notes to other people, so it is not a part of `write`.
+    pub publish: bool,
+}
+
+impl Rights {
+    /// Reads the scope of OAuth.
+    pub fn new(scope: &str) -> Self {
+        let has = |name| scope.split_whitespace().any(|scope| scope == name);
+        Self { write: has("write"), publish: has("publish") }
+    }
+
+    /// What the server allows now, also to old approvals.
+    pub fn possible(app: &App) -> Self {
+        let write = !app.config.read_only;
+        Self { write, publish: write && app.note_publish.is_some() }
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        Self { write: self.write && other.write, publish: self.publish && other.publish }
+    }
+
+    pub fn scopes(self) -> Vec<&'static str> {
+        [Some("read"), self.write.then_some("write"), self.publish.then_some("publish")].into_iter().flatten().collect()
+    }
+
+    pub fn scope(self) -> String {
+        self.scopes().join(" ")
+    }
+}
 
 pub fn router() -> Router<App> {
     // These endpoints use no cookies, so pages of other sites can call them.
@@ -41,7 +72,7 @@ async fn resource_metadata(State(app): State<App>) -> Json<Value> {
         "resource": app.config.mcp_url(),
         "resource_name": "cfbsidian",
         "authorization_servers": [app.config.origin()],
-        "scopes_supported": ["read", "write"],
+        "scopes_supported": Rights::possible(&app).scopes(),
         "bearer_methods_supported": ["header"],
     }))
 }
@@ -59,7 +90,7 @@ async fn server_metadata(State(app): State<App>) -> Json<Value> {
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": ["read", "write"],
+        "scopes_supported": Rights::possible(&app).scopes(),
         "client_id_metadata_document_supported": true,
         "authorization_response_iss_parameter_supported": true,
     }))

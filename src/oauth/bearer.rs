@@ -6,7 +6,7 @@ use axum::{
 use http::{HeaderMap, StatusCode, header};
 use serde::Deserialize;
 
-use super::READ_WRITE;
+use super::Rights;
 use crate::{
     app::App,
     db::{flag, sql},
@@ -19,7 +19,7 @@ use crate::{
 pub struct Access {
     /// `mcp:<client>`, for the history.
     pub actor: String,
-    pub write: bool,
+    pub rights: Rights,
 }
 
 /// Lets in only requests with an access token.
@@ -34,7 +34,7 @@ pub async fn require_token(State(app): State<App>, mut request: Request, next: N
         return Ok(challenge(&app, StatusCode::UNAUTHORIZED, error));
     };
     // The header is in requests since 2026-07-28. Tools check the scope again for older clients.
-    if !access.write && is_write_call(request.headers()) {
+    if is_forbidden_call(request.headers(), access.rights) {
         return Ok(challenge(&app, StatusCode::FORBIDDEN, r#"error="insufficient_scope", "#));
     }
     request.extensions_mut().insert(access);
@@ -46,16 +46,17 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
-fn is_write_call(headers: &HeaderMap) -> bool {
+fn is_forbidden_call(headers: &HeaderMap, rights: Rights) -> bool {
     let is = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    is("mcp-method") == Some("tools/call") && is("mcp-name").is_some_and(crate::mcp::is_write_tool)
+    is("mcp-method") == Some("tools/call") && is("mcp-name").is_some_and(|name| !crate::mcp::is_allowed(name, rights))
 }
 
 /// Tells the client where it gets a token, and for which scopes.
 fn challenge(app: &App, status: StatusCode, error: &str) -> Response {
     let origin = app.config.origin();
+    let scope = Rights::possible(app).scope();
     let value = format!(
-        r#"Bearer {error}scope="{READ_WRITE}", resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp""#
+        r#"Bearer {error}scope="{scope}", resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp""#
     );
     (status, [(header::WWW_AUTHENTICATE, value)]).into_response()
 }
@@ -79,5 +80,5 @@ async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
         app.db.run(sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id)).await?;
     }
     let actor = format!("mcp:{}", found.name);
-    Ok(Some(Access { actor, write: found.scope == READ_WRITE && !app.config.read_only }))
+    Ok(Some(Access { actor, rights: Rights::new(&found.scope).and(Rights::possible(app)) }))
 }

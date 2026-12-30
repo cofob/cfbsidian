@@ -10,6 +10,7 @@ use crate::{
     error::Result,
     http::Http,
     path::Rules,
+    publish::Api,
 };
 
 /// Old texts stay for this time.
@@ -21,6 +22,8 @@ pub struct State {
     pub http: Http,
     pub bucket: Bucket,
     pub rules: Rules,
+    /// None if the configuration has no token.
+    pub note_publish: Option<Api>,
     /// Only one change of the bucket or of the index at a time. The value is the start of the last complete sync.
     pub changes: Mutex<Option<Instant>>,
 }
@@ -50,7 +53,16 @@ impl App {
         // It has the text of all notes.
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
         let rules = Rules::new(&config.hidden_paths);
-        Ok(Self(Arc::new(State { config, db, http: Http::new()?, bucket, rules, changes: Mutex::default() })))
+        let note_publish = config.note_publish().map(|(url, token)| Api::new(url, token)).transpose()?;
+        Ok(Self(Arc::new(State {
+            config,
+            db,
+            http: Http::new()?,
+            bucket,
+            rules,
+            note_publish,
+            changes: Mutex::default(),
+        })))
     }
 
     /// Deletes rows that are too old.

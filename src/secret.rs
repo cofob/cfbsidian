@@ -8,7 +8,7 @@ pub fn random() -> String {
 }
 
 /// The hash as hexadecimal text.
-pub fn hash(token: &str) -> String {
+pub fn hash(token: impl AsRef<[u8]>) -> String {
     Sha256::digest(token).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

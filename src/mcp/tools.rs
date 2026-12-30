@@ -13,7 +13,9 @@ use crate::{
     files,
     index::{Synced, is_text},
     markdown,
+    oauth::Rights,
     path::{fold, is_note, parent},
+    publish::{self, Files, Options},
     search::Query,
     vault::{Entry, short},
 };
@@ -31,7 +33,7 @@ pub struct Call {
 
 pub struct Tool {
     pub name: &'static str,
-    pub read_only: bool,
+    access: &'static str,
     title: &'static str,
     description: &'static str,
     hints: &'static [&'static str],
@@ -51,9 +53,9 @@ impl Tool {
             "inputSchema": (self.input)(),
             "annotations": {
                 "title": self.title,
-                "readOnlyHint": self.read_only,
+                "readOnlyHint": self.is_read_only(),
                 "destructiveHint": hint("destructive"),
-                "idempotentHint": self.read_only || hint("idempotent"),
+                "idempotentHint": self.is_read_only() || hint("idempotent"),
                 "openWorldHint": hint("open_world"),
             },
         });
@@ -61,6 +63,23 @@ impl Tool {
             tool["outputSchema"] = output;
         }
         tool
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.access == "read"
+    }
+
+    pub fn is_allowed(&self, rights: Rights) -> bool {
+        match self.access {
+            "read" => true,
+            "write" => rights.write,
+            _ => rights.publish,
+        }
+    }
+
+    /// Some tools need the connection to note-publish.
+    pub fn exists(&self, app: &App) -> bool {
+        app.note_publish.is_some() || !self.hints.contains(&"open_world")
     }
 
     /// Tools for one file ask the bucket for this file, and `vault_sync` always gets a new list. All others need a new list of files first.
@@ -214,6 +233,31 @@ object!(FileMove {
     path: String,
     /// The new path. With a slash at the end, it is a folder, and the file keeps its name.
     new_path: String,
+});
+object!(Publish {
+    /// Path of the note, or its name if no other note has it.
+    path: String,
+    /// Publishes nothing, and only lists the files that would be public.
+    #[serde(default)]
+    preview: bool,
+    /// Only for the first version. The server cannot read an encrypted note, and the key is in the link. True if you
+    /// leave it out.
+    encrypted: Option<bool>,
+    /// Only for the first version. What readers see of old versions: `none`, `list`, or `diff`. `none` if you leave it out.
+    history: Option<String>,
+    /// Only for the first version. The last part of the address, 3 to 64 characters: letters, digits, `-`, and `_`.
+    /// Random if you leave it out.
+    slug: Option<String>,
+    /// A message for the list of versions.
+    message: Option<String>,
+});
+object!(ShareChange {
+    /// Path of the published note.
+    path: String,
+    /// The new last part of the address. The old link stops to work.
+    slug: Option<String>,
+    /// What readers see of old versions: `none`, `list`, or `diff`.
+    history: Option<String>,
 });
 object!(Restore {
     /// From note_history.
@@ -373,6 +417,62 @@ struct MovedFile {
 #[derive(Serialize, JsonSchema)]
 struct Deleted {
     path: String,
+    /// The note is still published here, with its last version. Without the note, only the owner can remove the share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    still_published: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Shares {
+    shares: Vec<ShareInfo>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ShareInfo {
+    /// The note with this share. Null if no note has the link, for example for a folder.
+    path: Option<String>,
+    /// Everybody with this link can read the note. The part after `#` is the key of an encrypted share.
+    url: String,
+    /// Null for encrypted shares and before the first version.
+    title: Option<String>,
+    encrypted: bool,
+    /// What readers see of old versions: `none`, `list`, or `diff`.
+    history: String,
+    latest_version: Option<i64>,
+    updated: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Publication {
+    /// False if this was only a preview.
+    published: bool,
+    /// Everybody with this link can read the note.
+    url: Option<String>,
+    version: Option<i64>,
+    /// All files that readers get, with their paths in the vault.
+    files: Vec<PublishedFile>,
+    /// Files that the note shows, but that cannot be published.
+    skipped: Vec<Skipped>,
+    /// Something that the owner must know.
+    warning: Option<&'static str>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PublishedFile {
+    path: String,
+    size: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Skipped {
+    path: String,
+    reason: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ShareLink {
+    url: String,
+    warning: Option<&'static str>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -392,7 +492,7 @@ macro_rules! tools {
     )*) => {
         pub static TOOLS: &[Tool] = &[$(Tool {
             name: stringify!($name),
-            read_only: matches!(stringify!($access).as_bytes(), b"read"),
+            access: stringify!($access),
             title: $title,
             description: concat!($($doc),+),
             hints: &[$(stringify!($hint)),*],
@@ -507,7 +607,9 @@ tools! {
 
     /// Deletes a note. Its text stays in note_history for 90 days. Links to it are not changed.
     write delete_note("Delete note", destructive, one_file) = |call, input: FilePath| -> Deleted {
-        Ok(Deleted { path: call.app.delete(&input.path, &call.actor).await? })
+        let note = call.app.delete(&input.path, &call.actor).await?;
+        let still_published = note.text.as_deref().and_then(|text| call.app.link_in(text)).map(str::to_owned);
+        Ok(Deleted { path: note.path, still_published })
     }
 
     /// Brings back an old text of a note, or a deleted note. The present text goes to the history.
@@ -520,6 +622,67 @@ tools! {
         let path = call.app.rules.new_path(&input.path)?;
         let url = files::link(&call.app, &path, true, &call.actor).await?;
         Ok(Upload { command: format!("curl -T FILE '{url}'"), url })
+    }
+
+    /// Lists the notes that are published on the web, with their links. Changes from the last 30 seconds can be missing.
+    read list_shares("List shares", open_world) = |call, _input: Nothing| -> Shares {
+        let shares = call.app.shares().await?.into_iter().map(|published| ShareInfo {
+            path: published.path,
+            url: published.url,
+            title: published.share.title,
+            encrypted: published.share.encrypted != 0,
+            history: published.share.history_mode,
+            latest_version: published.share.latest,
+            updated: time(published.share.updated_at),
+        });
+        Ok(Shares { shares: shares.collect() })
+    }
+
+    /// Publishes a note on the web, or a new version of a published note, which keeps its link. Readers also get all
+    /// pictures, files, and embedded notes that the note shows. Publish only what the owner asked for, and tell the
+    /// owner the files. If the note can contain something private, call it with `preview` first.
+    publish publish_note("Publish note", open_world) = |call, input: Publish| -> Publication {
+        if input.preview {
+            return Ok(publication(call.app.preview(&input.path).await?, None, false));
+        }
+        let options = Options {
+            encrypted: input.encrypted,
+            history: publish::history(input.history.as_deref())?,
+            slug: input.slug,
+            message: input.message,
+        };
+        let outcome = call.app.publish(&input.path, options, &call.actor).await?;
+        Ok(publication(outcome.files, Some((outcome.url, outcome.version)), outcome.link_is_missing))
+    }
+
+    /// Changes the address of a published note, or what readers see of its old versions.
+    publish update_share("Update share", destructive, idempotent, open_world) = |call, input: ShareChange| -> ShareLink {
+        let history = publish::history(input.history.as_deref())?;
+        if input.slug.is_none() && history.is_none() {
+            return bad("Give a slug or a history");
+        }
+        let (url, is_missing) = call.app.update_share(&input.path, input.slug.as_deref(), history, &call.actor).await?;
+        Ok(ShareLink { url, warning: is_missing.then_some(LINK_IS_MISSING) })
+    }
+
+    /// Removes a published note from the web, with all its versions. The note stays in the vault. The link never works
+    /// again, also if the note is published one more time.
+    publish unpublish_note("Unpublish note", destructive, open_world) = |call, input: FilePath| -> Deleted {
+        Ok(Deleted { path: call.app.unpublish(&input.path, &call.actor).await?, still_published: None })
+    }
+}
+
+const LINK_IS_MISSING: &str = "The link could not be written to the note. Set the property share_link of the note to this url, or the share is lost.";
+
+fn publication(files: Files, outcome: Option<(String, i64)>, link_is_missing: bool) -> Publication {
+    let (url, version) = outcome.unzip();
+    Publication {
+        published: url.is_some(),
+        url,
+        version,
+        files: files.files.into_iter().map(|(path, size)| PublishedFile { path, size }).collect(),
+        skipped: files.skipped.into_iter().map(|(path, reason)| Skipped { path, reason }).collect(),
+        warning: link_is_missing.then_some(LINK_IS_MISSING),
     }
 }
 
@@ -806,7 +969,7 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
             assert!(tool["description"].as_str().is_some_and(|text| text.len() > 20), "{tool}");
         }
-        assert_eq!(TOOLS.iter().filter(|tool| tool.read_only).count(), 9);
-        assert_eq!(TOOLS.len(), 17);
+        let count = |access| TOOLS.iter().filter(|tool| tool.access == access).count();
+        assert_eq!([count("read"), count("write"), count("publish")], [10, 8, 3]);
     }
 }

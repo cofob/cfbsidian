@@ -211,16 +211,18 @@ impl App {
         }
     }
 
-    pub async fn delete(&self, path: &str, actor: &str) -> Result<String> {
+    /// Deletes a text file, and returns its last version.
+    pub async fn delete(&self, path: &str, actor: &str) -> Result<Entry> {
         let path = self.find(path).await?;
         let _guard = self.changes.lock().await;
         self.refresh(&path).await?;
-        if self.entry(&path).await?.text.is_none() {
+        let entry = self.entry(&path).await?;
+        if entry.text.is_none() {
             return bad(format!("{path} is not a text file, so it cannot be restored. Only the owner can delete it."));
         }
         self.bucket.delete(&path).await?;
         self.remove(&path, actor).await?;
-        Ok(path)
+        Ok(entry)
     }
 
     /// Moves a file, and changes all links that would break.

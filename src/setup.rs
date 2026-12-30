@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use inquire::{Confirm, Text, validator::Validation};
 use toml::Table;
 use url::Url;
@@ -13,6 +13,7 @@ use url::Url;
 use crate::{
     bucket::Bucket,
     config::{self, Config, check_public_url, is_in_environment},
+    publish::Api,
     remotely_save::{Found, import},
 };
 
@@ -38,7 +39,7 @@ pub async fn run(file: &Path) -> Result<()> {
     let checked = Config::new(complete)?;
     println!("Reading the bucket…");
     if let Err(error) = check(&checked).await {
-        eprintln!("The bucket does not work: {error:#}");
+        eprintln!("This configuration does not work: {error:#}");
         let save = std::io::stdin().is_terminal()
             && Confirm::new("Save the configuration nevertheless?").with_default(false).prompt()?;
         ensure!(save, "nothing was saved");
@@ -69,6 +70,7 @@ fn ask(config: &mut Table) -> Result<()> {
     }
     text(config, "oidc_client_id", "Client ID", None)?;
     secret(config, "oidc_client_secret", "Client secret")?;
+    note_publish(config)?;
     if is_in_environment("owner_sub") {
         return Ok(());
     }
@@ -81,6 +83,24 @@ fn ask(config: &mut Table) -> Result<()> {
         owner => drop(config.insert("owner_sub".into(), owner.into())),
     }
     Ok(())
+}
+
+/// Without a token, agents cannot publish notes.
+fn note_publish(config: &mut Table) -> Result<()> {
+    if !is_in_environment("note_publish_url") {
+        let url = Text::new("Address of note-publish")
+            .with_placeholder("https://note.example.com")
+            .with_initial_value(value(config, "note_publish_url"))
+            .with_help_message("Leave it empty if agents must not publish notes")
+            .prompt()?;
+        if url.trim().is_empty() {
+            config.remove("note_publish_url");
+            config.remove("note_publish_token");
+            return Ok(());
+        }
+        config.insert("note_publish_url".into(), url.trim().into());
+    }
+    secret(config, "note_publish_token", "Token of note-publish, from its page with tokens")
 }
 
 fn public_url(config: &mut Table) -> Result<()> {
@@ -260,6 +280,19 @@ pub async fn check(config: &Config) -> Result<()> {
     let file = bucket.get(&object.path).await?.context("a file disappeared")?;
     ensure!(file.object.version == object.version, "the storage sends different ETags for the same file");
     println!("  The names and the content are readable with this password");
+    check_note_publish(config).await?;
+    Ok(())
+}
+
+async fn check_note_publish(config: &Config) -> Result<()> {
+    let Some((url, token)) = config.note_publish() else {
+        println!("  Agents cannot publish notes, because there is no token of note-publish");
+        return Ok(());
+    };
+    match Api::new(url, token)?.me().await {
+        Ok(name) => println!("  Agents with the right to publish can use {url} as {name}"),
+        Err(error) => bail!("note-publish does not work: {error}"),
+    }
     Ok(())
 }
 

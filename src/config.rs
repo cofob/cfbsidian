@@ -35,6 +35,10 @@ pub struct Config {
     /// The `sub` claim of the only account that can sign in.
     pub owner_sub: Option<String>,
 
+    /// A note-publish server, for example https://note.example.com, and a token from its page with tokens.
+    pub note_publish_url: Option<Url>,
+    pub note_publish_token: Option<String>,
+
     #[serde(flatten)]
     pub storage: Storage,
 }
@@ -56,7 +60,7 @@ pub struct Storage {
 
 /// All keys of the file. `CFBSIDIAN_S3_BUCKET` replaces `s3_bucket`, and `CFBSIDIAN_S3_BUCKET_FILE` names a file with
 /// the value.
-const KEYS: [&str; 17] = [
+const KEYS: [&str; 19] = [
     "public_url",
     "listen",
     "data_dir",
@@ -67,6 +71,8 @@ const KEYS: [&str; 17] = [
     "oidc_client_id",
     "oidc_client_secret",
     "owner_sub",
+    "note_publish_url",
+    "note_publish_token",
     "s3_endpoint",
     "s3_region",
     "s3_bucket",
@@ -150,12 +156,20 @@ impl Config {
         ensure!(unknown.is_none(), "the configuration has the unknown key {}", unknown.unwrap());
         let config: Self = table.try_into().context("the configuration is not complete: run `cfbsidian setup`")?;
         check_public_url(&config.public_url)?;
+        if let Some(url) = &config.note_publish_url {
+            check_public_url(url).context("note_publish_url is not valid")?;
+        }
         Ok(config)
     }
 
     /// The public URL without a slash at the end.
     pub fn origin(&self) -> String {
         self.public_url.origin().ascii_serialization()
+    }
+
+    /// The address and the token of note-publish, if both are there.
+    pub fn note_publish(&self) -> Option<(&str, &str)> {
+        Some((self.note_publish_url.as_ref()?.as_str(), self.note_publish_token.as_deref()?))
     }
 
     pub fn mcp_url(&self) -> String {

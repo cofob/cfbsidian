@@ -48,6 +48,11 @@ impl Files {
         self.at(folded).or_else(|| self.with_end(note, folded))
     }
 
+    /// Returns the path as it is written in the vault.
+    pub fn get(&self, path: &str) -> Option<&str> {
+        self.by_path.get(&fold(path)).map(String::as_str)
+    }
+
     fn at(&self, folded: &str) -> Option<&str> {
         let path = self.by_path.get(folded).or_else(|| self.by_path.get(&format!("{folded}.md")));
         path.map(String::as_str)

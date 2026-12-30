@@ -14,8 +14,12 @@ const NEW: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 pub type Client = RunningService<RoleClient, ClientConfig>;
 
 async fn connect_with(service: &Service, write: bool, version: ProtocolVersion) -> Client {
+    connect_as(service, if write { &["write"] } else { &[] }, version).await
+}
+
+pub async fn connect_as(service: &Service, rights: &[&str], version: ProtocolVersion) -> Client {
     let config = StreamableHttpClientTransportConfig::with_uri(format!("{}/mcp", service.url))
-        .auth_header(service.access_token(write).await);
+        .auth_header(service.access_token(rights).await);
     // Old clients start with `initialize`, new ones with `server/discover`.
     let mode = match version == ProtocolVersion::V_2026_07_28 {
         true => ClientLifecycleMode::Discover { preferred_versions: vec![version.clone()] },

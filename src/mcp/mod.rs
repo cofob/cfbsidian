@@ -21,7 +21,7 @@ use tower_http::cors::CorsLayer;
 use crate::{
     app::App,
     error::Error,
-    oauth::{self, Access},
+    oauth::{self, Access, Rights},
 };
 use protocol::{Failure, Request};
 use tools::{Call, TOOLS, Tool};
@@ -44,8 +44,9 @@ pub fn router(app: &App) -> Router<App> {
         .route_layer(CorsLayer::permissive().expose_headers([header::WWW_AUTHENTICATE]))
 }
 
-pub fn is_write_tool(name: &str) -> bool {
-    find_tool(name).is_some_and(|tool| !tool.read_only)
+/// Unknown tools give another error later.
+pub fn is_allowed(name: &str, rights: Rights) -> bool {
+    find_tool(name).is_none_or(|tool| tool.is_allowed(rights))
 }
 
 fn find_tool(name: &str) -> Option<&'static Tool> {
@@ -116,7 +117,8 @@ async fn answer(app: &App, access: Access, request: &Request) -> Result<Value, F
         })),
         "ping" if !request.is_modern() => Ok(json!({})),
         "tools/list" => {
-            let tools = TOOLS.iter().filter(|tool| access.write || tool.read_only).map(Tool::describe);
+            let tools =
+                TOOLS.iter().filter(|tool| tool.exists(app) && tool.is_allowed(access.rights)).map(Tool::describe);
             Ok(cached(json!({ "tools": tools.collect::<Vec<_>>() }), 5 * MINUTE))
         }
         "tools/call" => call_tool(app, access, request).await,
@@ -126,9 +128,12 @@ async fn answer(app: &App, access: Access, request: &Request) -> Result<Value, F
 
 async fn call_tool(app: &App, access: Access, request: &Request) -> Result<Value, Failure> {
     let name = request.text("name")?;
-    let tool = find_tool(name).ok_or_else(|| Failure::invalid(format!("There is no tool {name}")))?;
-    if !tool.read_only && !access.write {
-        return Err(Failure::invalid("This connection can only read. It needs the scope write."));
+    let tool = find_tool(name)
+        .filter(|tool| tool.exists(app))
+        .ok_or_else(|| Failure::invalid(format!("There is no tool {name}")))?;
+    if !tool.is_allowed(access.rights) {
+        let text = "The owner did not allow this. The client must connect again, and the owner must approve it there.";
+        return Err(Failure::invalid(text));
     }
     let arguments = request.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let is_old = tool.needs_all_files() && {

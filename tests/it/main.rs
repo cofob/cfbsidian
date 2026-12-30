@@ -3,7 +3,9 @@
 mod mcp;
 #[path = "../../examples/mock_oidc.rs"]
 mod mock_oidc;
+mod note_publish;
 mod oauth;
+mod publish;
 mod store;
 mod vault;
 

@@ -13,7 +13,7 @@ use crate::{
     app::App,
     auth,
     error::Result,
-    oauth::{self, Connection, Consent},
+    oauth::{self, Connection, Consent, Rights},
 };
 
 pub fn router(app: &App) -> Router<App> {
@@ -84,8 +84,18 @@ fn alert(title: &str, text: &str) -> String {
     )
 }
 
+fn checkbox(name: &str, checked: bool, text: &str) -> String {
+    let checked = if checked { " checked" } else { "" };
+    format!(
+        r#"<label class="cf-checkbox"><input type="checkbox" name="{name}" value="1"{checked}>
+<span class="cf-checkbox__control" aria-hidden="true"></span>
+<span class="cf-checkbox__content"><span>{}</span></span></label>"#,
+        escape(text)
+    )
+}
+
 async fn consent(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
-    let Consent { client, verified_host, redirect_to, loopback, write } = match oauth::consent(&app, &id).await {
+    let Consent { client, verified_host, redirect_to, loopback, rights } = match oauth::consent(&app, &id).await {
         Ok(consent) => consent,
         Err(error) => return Ok(problem(StatusCode::BAD_REQUEST, "This request is not valid", &error.to_string())),
     };
@@ -99,12 +109,17 @@ async fn consent(State(app): State<App>, Path(id): Path<String>) -> Result<Respo
     } else {
         String::new()
     };
-    let write = if write {
-        r#"<label class="cf-checkbox"><input type="checkbox" name="write" value="1" checked>
-<span class="cf-checkbox__control" aria-hidden="true"></span>
-<span class="cf-checkbox__content"><span>Allow to create, change, move, and delete notes</span></span></label>"#
+    let write = if rights.write {
+        checkbox("write", true, "Allow to create, change, move, and delete notes")
     } else {
-        ""
+        String::new()
+    };
+    let publish = match &app.note_publish {
+        Some(api) if rights.publish => {
+            let host = api.url.trim_start_matches("https://");
+            checkbox("publish", false, &format!("Allow to publish notes on {host}, for everybody with the link"))
+        }
+        _ => String::new(),
     };
     let content = format!(
         r#"<p class="cf-text">It can read all notes and attachments of your vault.</p>
@@ -115,6 +130,7 @@ async fn consent(State(app): State<App>, Path(id): Path<String>) -> Result<Respo
 {warning}
 <form method="post"><div class="cf-stack" data-gap="lg">
 {write}
+{publish}
 <div class="cf-inline" data-gap="sm">
 <button class="cf-button" type="submit" name="allow" value="true">Connect</button>
 <button class="cf-button" data-variant="secondary" type="submit" name="allow" value="false">Refuse</button>
@@ -137,7 +153,12 @@ async fn connections(State(app): State<App>) -> Result<Html<String>> {
 <form method="post" action="/connections/{}/delete">
 <button class="cf-button" data-variant="secondary" data-size="sm" type="submit">Disconnect</button></form></td></tr>"#,
             escape(&connection.client),
-            if connection.write { "Read and write" } else { "Read" },
+            match Rights::new(&connection.scope) {
+                Rights { write: true, publish: true } => "Read, write, and publish",
+                Rights { write: true, publish: false } => "Read and write",
+                Rights { write: false, publish: true } => "Read and publish",
+                Rights { write: false, publish: false } => "Read",
+            },
             date(connection.created_at),
             connection.last_used_at.map_or("Never".into(), date),
             connection.id

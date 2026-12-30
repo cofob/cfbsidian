@@ -9,12 +9,12 @@ use http::{HeaderMap, Uri};
 use serde::Deserialize;
 use url::Url;
 
-use super::{READ, READ_WRITE, clients};
+use super::{Rights, clients};
 use crate::{
     app::App,
     auth,
     config::is_loopback,
-    db::{flag, sql},
+    db::sql,
     error::{Result, bad},
     secret,
 };
@@ -69,7 +69,7 @@ pub async fn authorize(
 }
 
 /// Returns the PKCE challenge and the scope.
-fn check<'a>(app: &App, query: &'a AuthorizeQuery) -> Result<(&'a str, &'static str), (&'static str, &'static str)> {
+fn check<'a>(app: &App, query: &'a AuthorizeQuery) -> Result<(&'a str, String), (&'static str, &'static str)> {
     if query.response_type.as_deref() != Some("code") {
         return Err(("unsupported_response_type", "Only the response type code is supported"));
     }
@@ -80,8 +80,11 @@ fn check<'a>(app: &App, query: &'a AuthorizeQuery) -> Result<(&'a str, &'static 
     if !is_our_resource(app, query.resource.as_deref()) {
         return Err(("invalid_target", "The resource is not this MCP server"));
     }
-    let scopes: Vec<&str> = query.scope.as_deref().unwrap_or(READ_WRITE).split_whitespace().collect();
-    Ok((challenge, if scopes.contains(&"write") || !scopes.contains(&READ) { READ_WRITE } else { READ }))
+    let scope = query.scope.as_deref().unwrap_or_default();
+    let asked = Rights::new(scope);
+    // Clients that ask for nothing want everything. The owner decides later.
+    let write = asked.write || !scope.split_whitespace().any(|scope| scope == "read");
+    Ok((challenge, Rights { write, ..asked }.scope()))
 }
 
 /// Old clients send no resource. Tokens of this server work only for this server.
@@ -109,7 +112,8 @@ pub struct Consent {
     pub redirect_to: String,
     /// The answer goes to a program on the computer of the browser.
     pub loopback: bool,
-    pub write: bool,
+    /// What the owner can allow.
+    pub rights: Rights,
 }
 
 pub async fn consent(app: &App, id: &str) -> Result<Consent> {
@@ -132,8 +136,13 @@ pub async fn consent(app: &App, id: &str) -> Result<Consent> {
             .filter(|_| redirect.scheme().starts_with("http"))
             .unwrap_or(format!("{}:", redirect.scheme())),
         loopback: is_loopback(&redirect),
-        write: asked.scope == READ_WRITE && !app.config.read_only,
+        rights: offered(app, &asked.scope),
     })
+}
+
+/// Old clients do not know the right to publish, so the page shows it to the owner in any case.
+fn offered(app: &App, scope: &str) -> Rights {
+    Rights { publish: true, ..Rights::new(scope) }.and(Rights::possible(app))
 }
 
 fn too_old<T>() -> Result<T> {
@@ -145,6 +154,7 @@ pub struct Decision {
     allow: bool,
     /// The owner can give less than the client asks for. A checkbox that is off sends nothing.
     write: Option<String>,
+    publish: Option<String>,
 }
 
 pub async fn decide(
@@ -166,7 +176,8 @@ pub async fn decide(
         RETURNING client_id, redirect_uri, state, scope, challenge";
     let Some(request) = app.db.optional::<Request>(sql!(delete, id)).await? else { return too_old() };
     if decision.allow {
-        let scope = if decision.write.is_some() { request.scope.as_str() } else { READ };
+        let allowed = Rights { write: decision.write.is_some(), publish: decision.publish.is_some() };
+        let scope = allowed.and(offered(&app, &request.scope)).scope();
         let code = "INSERT INTO oauth_code (hash, grant_id, redirect_uri, challenge, expires_at)
             VALUES (?, last_insert_rowid(), ?, ?, unixepoch() + ?)";
         app.db
@@ -184,17 +195,16 @@ pub async fn decide(
 pub struct Connection {
     pub id: i64,
     pub client: String,
-    #[serde(deserialize_with = "flag")]
-    pub write: bool,
+    pub scope: String,
     /// Unix seconds.
     pub created_at: i64,
     pub last_used_at: Option<i64>,
 }
 
 pub async fn connections(app: &App) -> Result<Vec<Connection>> {
-    let query = "SELECT g.id, c.name AS client, g.scope = ? AS write, g.created_at, g.last_used_at
+    let query = "SELECT g.id, c.name AS client, g.scope, g.created_at, g.last_used_at
         FROM oauth_grant g JOIN oauth_client c ON c.id = g.client_id ORDER BY g.id DESC";
-    app.db.all(sql!(query, READ_WRITE)).await
+    app.db.all(sql!(query)).await
 }
 
 pub async fn disconnect(State(app): State<App>, Path(id): Path<i64>) -> Result<Redirect> {

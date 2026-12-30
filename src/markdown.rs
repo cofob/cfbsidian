@@ -29,6 +29,8 @@ pub struct Link {
     /// The bytes of the target in the text.
     pub range: Range<usize>,
     pub kind: Kind,
+    /// The file is shown in the note: `![[target]]` or `![text](target)`.
+    pub embed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +87,7 @@ pub fn parse(text: &str) -> Note {
         }
         // Spaces in place of code keep the positions.
         let line = CODE.replace_all(line, |code: &regex::Captures| " ".repeat(code[0].len()));
-        let mut link = |found: regex::Match, kind: Kind| {
+        let mut link = |found: regex::Match, kind: Kind, embed: bool| {
             // A table needs `\|` in place of `|`.
             let raw = found.as_str().trim_end_matches('\\').trim_end();
             let target = match kind {
@@ -95,19 +97,21 @@ pub fn parse(text: &str) -> Note {
             let external = kind != Kind::Wiki && target.contains(':');
             if !target.trim().is_empty() && !external {
                 let from = offset + found.start();
-                note.links.push(Link { target: target.trim().to_owned(), range: from..from + raw.len(), kind });
+                note.links.push(Link { target: target.trim().to_owned(), range: from..from + raw.len(), kind, embed });
             }
         };
         for captures in WIKI.captures_iter(&line) {
-            link(captures.get(1).expect("it always matches"), Kind::Wiki);
+            let embed = line[..captures.get(0).expect("it always matches").start()].ends_with('!');
+            link(captures.get(1).expect("it always matches"), Kind::Wiki, embed);
         }
         if index < properties {
             continue;
         }
         for captures in MARKDOWN.captures_iter(&line) {
+            let embed = is_embed(&line[..captures.get(0).expect("it always matches").start()]);
             match (captures.get(1), captures.get(2)) {
-                (Some(target), _) => link(target, Kind::MarkdownInBrackets),
-                (_, Some(target)) => link(target, Kind::Markdown),
+                (Some(target), _) => link(target, Kind::MarkdownInBrackets, embed),
+                (_, Some(target)) => link(target, Kind::Markdown, embed),
                 _ => {}
             }
         }
@@ -123,6 +127,20 @@ pub fn parse(text: &str) -> Note {
     note
 }
 
+/// Whether `![` starts the text of a Markdown link. The text can have brackets too.
+fn is_embed(before: &str) -> bool {
+    let mut open = 0;
+    for (index, c) in before.char_indices().rev() {
+        match c {
+            ']' => open += 1,
+            '[' if open == 0 => return before[..index].ends_with('!'),
+            '[' => open -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The YAML at the start of the note, without the lines around it.
 pub fn properties(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n"))?;
@@ -134,6 +152,41 @@ pub fn properties(text: &str) -> Option<&str> {
         end += line.len();
     }
     None
+}
+
+/// The value of a property with one line.
+pub fn property<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let value = properties(text)?.lines().find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix(':'))?;
+    Some(value.trim().trim_matches(['"', '\'']))
+}
+
+/// Sets or removes a property with one line. All other lines stay as they are.
+pub fn set_property(text: &str, key: &str, value: Option<&str>) -> String {
+    let new = value.map(|value| format!("{key}: {value}\n")).unwrap_or_default();
+    let Some(old) = properties(text) else {
+        return if new.is_empty() { text.to_owned() } else { format!("---\n{new}---\n{text}") };
+    };
+    let is_key = |line: &str| line.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with(':'));
+    let mut lines = String::with_capacity(old.len() + new.len());
+    let mut done = false;
+    for line in old.split_inclusive('\n') {
+        if !is_key(line) {
+            lines.push_str(line);
+        } else if !done {
+            lines.push_str(&new);
+            done = true;
+        }
+    }
+    if !done {
+        lines.push_str(&new);
+    }
+    let start = old.as_ptr() as usize - text.as_ptr() as usize;
+    let end = start + old.len();
+    if lines.trim().is_empty() && !old.trim().is_empty() {
+        // Without properties, the lines around them are not necessary.
+        return text[end..].split_once('\n').map_or("", |(_, rest)| rest).to_owned();
+    }
+    format!("{}{lines}{}", &text[..start], &text[end..])
 }
 
 /// `tags: a, b`, `tags: [a, b]`, or one tag in each line.
@@ -236,6 +289,28 @@ mod tests {
         assert_eq!(note.tags.into_iter().collect::<Vec<_>>(), ["one", "two"]);
         assert_eq!(properties("---\nnot closed"), None);
         assert_eq!(properties("---\r\na: b\r\n---\r\n"), Some("a: b\r\n"));
+    }
+
+    #[test]
+    fn embeds_are_different_from_links() {
+        let embeds = |text| parse(text).links.iter().map(|link| link.embed).collect::<Vec<_>>();
+        assert_eq!(embeds("![[a]] [[b]] ![c](c.png) [d](d.png)"), [true, false, true, false]);
+        assert_eq!(embeds("[![small](a.png)](b.png) ![x [y] z](<c d.png>)"), [true, false, true]);
+    }
+
+    #[test]
+    fn one_property_changes() {
+        let set = |text, value| set_property(text, "key", value);
+        assert_eq!(set("text", Some("a#b")), "---\nkey: a#b\n---\ntext");
+        assert_eq!(set("---\na: 1\n---\ntext", Some("2")), "---\na: 1\nkey: 2\n---\ntext");
+        assert_eq!(set("---\nkey: 1\nkeys: 2\n---\n", Some("3")), "---\nkey: 3\nkeys: 2\n---\n");
+        assert_eq!(set("---\nkey: 1\na: 2\n---\ntext", None), "---\na: 2\n---\ntext");
+        assert_eq!(set("---\nkey: 1\n---\n# Title\n", None), "# Title\n");
+        for text in ["text", "---\na: 1\n---\n", "---\n---\ntext", ""] {
+            assert_eq!(set(text, None), text);
+        }
+        assert_eq!(property("---\nkey : \"a: b#c\"\n---\n", "key"), Some("a: b#c"));
+        assert_eq!(property("key: 1", "key"), None);
     }
 
     #[test]

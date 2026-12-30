@@ -1,0 +1,23 @@
+{
+  "secret": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tk",
+  "files": [
+    {
+      "path": "Note.md",
+      "content": "# Title\n",
+      "id": "6535abc711ef8964013af340",
+      "blob": "b0AdWsbXKeyq_MELt_NmU4HedILOV74tw03ht_9SctIY4hso"
+    },
+    {
+      "path": "Папка/Заметка.md",
+      "content": "Привет, мир",
+      "id": "64064575f56805b68da86e8a",
+      "blob": "-v8K6geBnWs91815b8xqAMtbujB6Fl4zNwoI7s6wo2AmcTfIlNEM-A1ETCt9zMa-"
+    },
+    {
+      "path": "empty.txt",
+      "content": "",
+      "id": "325dc173b1cb5df995e3e577",
+      "blob": "zAPM9f1av5QD-EnXBuCI95Zab_ja6j_CLsYGaA"
+    }
+  ]
+}

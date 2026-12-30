@@ -19,6 +19,7 @@ mod mcp;
 mod oauth;
 mod pages;
 mod path;
+mod publish;
 mod remotely_save;
 mod search;
 mod secret;

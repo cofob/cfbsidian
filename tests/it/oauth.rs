@@ -39,18 +39,23 @@ impl Service {
     }
 
     /// Approves a client and returns the code.
-    async fn approve(&self, client: &str, write: bool) -> String {
+    async fn approve(&self, client: &str, rights: &[&str]) -> String {
         let answer = self.authorize(client, &[]).await;
         let page = location(&answer);
         let consent = self.page(page).await;
         assert!(consent.contains("Connect Test?") && consent.contains("program on your device"));
         let mut fields = vec![("allow", "true")];
-        fields.extend(write.then_some(("write", "1")));
+        fields.extend(rights.iter().map(|right| (*right, "1")));
         let decided = self.request(Method::POST, page).form(&fields).send().await.unwrap();
         let url: Url = location(&decided).parse().unwrap();
         let fields: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!((fields["state"].as_str(), fields["iss"].as_str()), ("s", self.url.as_str()));
         fields["code"].clone()
+    }
+
+    pub async fn consent_page(&self) -> String {
+        let answer = self.authorize(&self.register().await, &[]).await;
+        self.page(location(&answer)).await
     }
 
     async fn token(&self, fields: &[(&str, &str)]) -> Response {
@@ -69,9 +74,9 @@ impl Service {
     }
 
     /// Goes through the whole flow and returns an access token.
-    pub async fn access_token(&self, write: bool) -> String {
+    pub async fn access_token(&self, rights: &[&str]) -> String {
         let client = self.register().await;
-        let code = self.approve(&client, write).await;
+        let code = self.approve(&client, rights).await;
         text(&json(self.exchange(&client, &code).await).await, "access_token")
     }
 
@@ -119,7 +124,7 @@ async fn pages_of_other_sites_can_connect() {
 async fn codes_and_refresh_tokens_work_one_time() {
     let service = Service::start(&[]).await;
     let client = service.register().await;
-    let code = service.approve(&client, true).await;
+    let code = service.approve(&client, &["write"]).await;
     let first = json(service.exchange(&client, &code).await).await;
     assert_eq!(first["scope"], "read write");
     assert_eq!(service.call_mcp(&text(&first, "access_token")).await.status(), StatusCode::OK);
@@ -134,7 +139,7 @@ async fn codes_and_refresh_tokens_work_one_time() {
     assert_eq!(stolen.json::<Value>().await.unwrap()["error"], "invalid_grant");
     assert_eq!(service.call_mcp(&text(&second, "access_token")).await.status(), StatusCode::UNAUTHORIZED);
 
-    let code = service.approve(&client, true).await;
+    let code = service.approve(&client, &["write"]).await;
     let tokens = json(service.exchange(&client, &code).await).await;
     assert_eq!(service.exchange(&client, &code).await.status(), StatusCode::BAD_REQUEST);
     assert_eq!(service.call_mcp(&text(&tokens, "access_token")).await.status(), StatusCode::UNAUTHORIZED);
@@ -159,7 +164,7 @@ async fn wrong_requests_are_refused() {
     }
 
     let other = service.register().await;
-    let code = service.approve(&client, true).await;
+    let code = service.approve(&client, &["write"]).await;
     assert_eq!(service.exchange(&other, &code).await.status(), StatusCode::BAD_REQUEST);
     let fields = [("grant_type", "authorization_code"), ("client_id", client.as_str()), ("code", code.as_str())];
     let wrong = [("code_verifier", "wrong")];
@@ -182,7 +187,7 @@ async fn only_the_owner_approves() {
     let again = service.request(Method::GET, &page).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::BAD_REQUEST);
 
-    let token = service.access_token(true).await;
+    let token = service.access_token(&["write"]).await;
     let connections = service.page("/").await;
     assert!(connections.contains("Read and write") && connections.contains(&format!("{}/mcp", service.url)));
     let action = connections.split("action=\"").nth(1).unwrap().split('"').next().unwrap();
