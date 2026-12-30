@@ -54,13 +54,14 @@ Environment variables replace the values of `config.toml`: `CFBSIDIAN_S3_BUCKET`
 |---|---|
 | `read_only` | Hides all tools that change something |
 | `hidden_paths` | Folders and files that agents do not see, for example `["Private"]` |
+| `sync_after` | Seconds until a tool looks at the bucket again, 30 if you leave it out |
 | `listen`, `data_dir` | `127.0.0.1:8080` and `data` |
 
 ## Tools
 
 | | |
 |---|---|
-| Read | `list_files` `search_notes` `grep_notes` `read_note` `note_links` `list_tags` `note_history` `read_attachment` |
+| Read | `list_files` `search_notes` `grep_notes` `read_note` `note_links` `list_tags` `note_history` `read_attachment` `vault_sync` |
 | Write | `create_note` `edit_note` `append_note` `write_note` `move_file` `delete_note` `restore_note` `create_upload_url` |
 
 - `search_notes` knows the forms of Russian and English words.
@@ -72,7 +73,8 @@ Environment variables replace the values of `config.toml`: `CFBSIDIAN_S3_BUCKET`
 
 - **Agents can read everything that is not hidden**, also passwords in notes. Names with a dot at the start, such as `.obsidian`, are always hidden.
 - **The database has the text of your notes without encryption.** Keep the data directory on an encrypted disk.
-- **History:** the server keeps the texts that agents replaced or deleted for 90 days. Changes on your devices are there about once an hour.
+- **The server does not watch the bucket.** It lists the files when a tool needs them, at the start, and every 6 hours. Tools for one note ask only for this note. `vault_sync` lists them at once.
+- **History:** the server keeps the texts that agents replaced or deleted for 90 days. Texts from your devices are there if the server saw them before the next change, and at most once an hour.
 - **Conflicts:** each write checks that nobody changed the note in the bucket. But if you change a note on a device and an agent changes it before the next sync, Remotely Save keeps only the newer one.
 
 ## Develop

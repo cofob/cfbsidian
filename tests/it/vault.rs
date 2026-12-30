@@ -275,3 +275,39 @@ async fn links_follow_a_moved_file() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+#[tokio::test]
+async fn the_bucket_is_read_when_a_tool_needs_it() {
+    let service = Service::start(&[("a.md", "one")]).await;
+    let client = connect(&service).await;
+    let find = async |client| paths(&ok(client, "list_files", json!({})).await["files"]).len();
+    service.save("b.md", "two").await;
+    // The last look was a moment ago.
+    assert_eq!(find(&client).await, 1);
+    let sync = async || ok(&client, "vault_sync", json!({})).await;
+    assert_eq!(sync().await, json!({ "changed": 1, "removed": 0, "failed": 0 }));
+    assert_eq!(find(&client).await, 2);
+    service.device.delete("a.md").await.unwrap();
+    assert_eq!(sync().await, json!({ "changed": 0, "removed": 1, "failed": 0 }));
+    assert_eq!(sync().await, json!({ "changed": 0, "removed": 0, "failed": 0 }));
+    service.device.delete("b.md").await.unwrap();
+    assert!(fails(&client, "vault_sync", json!({})).await.contains("Try again later"));
+
+    let service = Service::start_with(&[("a.md", "one")], "sync_after = 0").await;
+    let client = connect(&service).await;
+    service.save("b.md", "two").await;
+    assert_eq!(find(&client).await, 2);
+    service.save("b.md", "three").await;
+    let found = ok(&client, "search_notes", json!({ "query": "three" })).await;
+    assert_eq!(paths(&found["notes"]), ["b.md"]);
+    // On some devices, both names are the same file.
+    service.save("New.md", "device").await;
+    assert!(fails(&client, "create_note", json!({ "path": "new.md", "text": "x" })).await.contains("New.md exists"));
+
+    for path in ["a.md", "b.md", "New.md"] {
+        service.device.delete(path).await.unwrap();
+    }
+    let result = call(&client, "list_files", json!({})).await;
+    assert_eq!(result.structured_content.as_ref().unwrap()["files"].as_array().unwrap().len(), 3);
+    assert!(block(&result, 1).contains("newest changes can be missing"));
+}

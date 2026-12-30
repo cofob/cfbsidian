@@ -65,7 +65,7 @@ async fn tools_work_with_old_and_new_protocols() {
         let service = Service::start(&[("Старая.md", "# Привет\nтекст")]).await;
         let client = connect_with(&service, true, version).await;
         let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         assert!(tools.iter().all(|tool| tool.description.is_some() && tool.annotations.is_some()));
         let (info, text) = read(&client, json!({ "path": "старая" })).await;
         assert_eq!((info["path"].as_str(), text.as_str()), (Some("Старая.md"), "# Привет\nтекст"));
@@ -84,7 +84,7 @@ async fn readers_cannot_write() {
         [(&service, false, NEW), (&service, false, ProtocolVersion::V_2025_11_25), (&writer_on_read_only, true, NEW)]
     {
         let client = connect_with(service, write, version).await;
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 8);
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 9);
         let arguments = json!({ "path": "a.md" }).as_object().unwrap().clone();
         assert!(client.call_tool(CallToolRequestParams::new("delete_note").with_arguments(arguments)).await.is_err());
         assert_eq!(service.text("a.md").await.unwrap(), "a");

@@ -37,8 +37,8 @@ use app::App;
 const CSP: &str = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; \
 frame-ancestors 'none'";
 
-/// Time between two looks at the bucket.
-const SYNC: Duration = Duration::from_secs(30);
+/// Tools read the bucket when they need it. This only keeps the index from getting too old.
+const SCHEDULE: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub fn router(app: App) -> Router {
     let header = |name, value| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
@@ -63,7 +63,7 @@ pub fn router(app: App) -> Router {
 
 /// Keeps the index and the database in order until the program ends.
 pub async fn work(app: App) {
-    let mut interval = tokio::time::interval(SYNC);
+    let mut interval = tokio::time::interval(SCHEDULE);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;

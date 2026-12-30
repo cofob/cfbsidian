@@ -11,7 +11,7 @@ use crate::{
     edit::{self, Edit},
     error::{Error, Result, bad},
     files,
-    index::is_text,
+    index::{Synced, is_text},
     markdown,
     path::{fold, is_note, parent},
     search::Query,
@@ -61,6 +61,11 @@ impl Tool {
             tool["outputSchema"] = output;
         }
         tool
+    }
+
+    /// Tools for one file ask the bucket for this file, and `vault_sync` always gets a new list. All others need a new list of files first.
+    pub fn needs_all_files(&self) -> bool {
+        !self.hints.contains(&"one_file")
     }
 
     /// Runs the tool and returns the result of `tools/call`.
@@ -298,6 +303,16 @@ struct Links {
 }
 
 #[derive(Serialize, JsonSchema)]
+struct Sync {
+    /// New and changed files.
+    changed: usize,
+    /// Files that do not exist anymore.
+    removed: usize,
+    /// Changed files that could not be loaded. The next sync tries them again.
+    failed: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
 struct Tags {
     tags: Vec<Tag>,
 }
@@ -416,7 +431,7 @@ tools! {
     }
 
     /// Reads a note or another text file. A long note comes in parts: read the next lines with `lines`.
-    read read_note("Read note") = |call, input: NoteRead| -> Content {
+    read read_note("Read note", one_file) = |call, input: NoteRead| -> Content {
         read(&call.app, input).await
     }
 
@@ -432,15 +447,28 @@ tools! {
     }
 
     /// Lists the old texts of a note, or gives one of them. Without arguments, it lists the last changes of all notes,
-    /// also of deleted ones. Changes on the devices are there about once an hour, and changes of agents always.
+    /// also of deleted ones. Texts of agents are always there. Texts from the devices can be missing if they changed again soon.
     read note_history("Note history") = |call, input: HistoryRead| -> Content {
         history(&call.app, input).await
     }
 
     /// Gets an attachment. Images come directly. All files also come as a link that works for 10 minutes without a
     /// sign-in.
-    read read_attachment("Read attachment") = |call, input: FilePath| -> Content {
+    read read_attachment("Read attachment", one_file) = |call, input: FilePath| -> Content {
         attachment(&call, &input.path).await
+    }
+
+    /// Loads all changes from the storage now. The other tools do this by themselves if the last time was more than 30
+    /// seconds ago, so call it only if the owner changed something a moment ago. Changes on a device come to the storage
+    /// about one minute later, and this tool cannot make that faster.
+    read vault_sync("Sync vault", one_file) = |call, _input: Nothing| -> Sync {
+        match call.app.sync().await {
+            Ok(Synced { changed, removed, failed }) => Ok(Sync { changed, removed, failed }),
+            Err(error) => {
+                tracing::warn!("cannot read the bucket: {error:?}");
+                bad("The storage did not answer, or its list of files is empty. Try again later.")
+            }
+        }
     }
 
     /// Creates a note or another text file. It is an error if the file exists.
@@ -449,7 +477,7 @@ tools! {
     }
 
     /// Changes parts of a note, with replacements or with a patch. If one part does not fit, nothing changes.
-    write edit_note("Edit note", destructive) = |call, input: NoteEdit| -> Changed {
+    write edit_note("Edit note", destructive, one_file) = |call, input: NoteEdit| -> Changed {
         let change = |text: &str| match (&input.edits[..], &input.patch) {
             ([], Some(patch)) => edit::patch(text, patch),
             ([_, ..], None) => edit::replace(text, &input.edits),
@@ -460,13 +488,13 @@ tools! {
     }
 
     /// Adds text at the end of a note or of a section.
-    write append_note("Append to note") = |call, input: NoteAppend| -> Changed {
+    write append_note("Append to note", one_file) = |call, input: NoteAppend| -> Changed {
         let change = |text: &str| append(text, &input.text, input.section.as_deref());
         Ok(call.app.change(&input.path, &call.actor, None, change).await?.into())
     }
 
     /// Replaces the complete text of a note. For small changes, edit_note is better.
-    write write_note("Write note", destructive, idempotent) = |call, input: NoteWrite| -> Changed {
+    write write_note("Write note", destructive, idempotent, one_file) = |call, input: NoteWrite| -> Changed {
         let change = |_: &str| Ok(input.text.clone());
         Ok(call.app.change(&input.path, &call.actor, Some(&input.version), change).await?.into())
     }
@@ -478,7 +506,7 @@ tools! {
     }
 
     /// Deletes a note. Its text stays in note_history for 90 days. Links to it are not changed.
-    write delete_note("Delete note", destructive) = |call, input: FilePath| -> Deleted {
+    write delete_note("Delete note", destructive, one_file) = |call, input: FilePath| -> Deleted {
         Ok(Deleted { path: call.app.delete(&input.path, &call.actor).await? })
     }
 
@@ -778,7 +806,7 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
             assert!(tool["description"].as_str().is_some_and(|text| text.len() > 20), "{tool}");
         }
-        assert_eq!(TOOLS.iter().filter(|tool| tool.read_only).count(), 8);
-        assert_eq!(TOOLS.len(), 16);
+        assert_eq!(TOOLS.iter().filter(|tool| tool.read_only).count(), 9);
+        assert_eq!(TOOLS.len(), 17);
     }
 }

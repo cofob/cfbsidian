@@ -21,6 +21,9 @@ pub struct Config {
     /// Hides all tools that change something.
     #[serde(default)]
     pub read_only: bool,
+    /// A tool that needs all files looks at the bucket if the last look was before this number of seconds.
+    #[serde(default = "default_sync_after")]
+    pub sync_after: u64,
     /// Folders and files that agents do not see. Names that start with a dot are always hidden.
     #[serde(default)]
     pub hidden_paths: Vec<String>,
@@ -53,11 +56,12 @@ pub struct Storage {
 
 /// All keys of the file. `CFBSIDIAN_S3_BUCKET` replaces `s3_bucket`, and `CFBSIDIAN_S3_BUCKET_FILE` names a file with
 /// the value.
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "public_url",
     "listen",
     "data_dir",
     "read_only",
+    "sync_after",
     "hidden_paths",
     "oidc_issuer",
     "oidc_client_id",
@@ -78,6 +82,10 @@ fn default_listen() -> SocketAddr {
 
 fn default_data_dir() -> PathBuf {
     "data".into()
+}
+
+fn default_sync_after() -> u64 {
+    30
 }
 
 fn default_client_id() -> String {
@@ -127,6 +135,7 @@ pub fn replace(table: &mut Table, variable: impl Fn(&str) -> Option<String>) -> 
         };
         let value = match key {
             "read_only" => Value::Boolean(value.parse().with_context(|| format!("{name} must be true or false"))?),
+            "sync_after" => Value::Integer(value.parse().with_context(|| format!("{name} must be a number"))?),
             "hidden_paths" => Value::Array(value.split(',').map(|path| path.trim().into()).collect()),
             _ => Value::String(value),
         };
@@ -193,6 +202,7 @@ mod tests {
         let mut table: Table = FILE.parse().unwrap();
         replace(&mut table, |name| match name {
             "CFBSIDIAN_READ_ONLY" => Some("true".into()),
+            "CFBSIDIAN_SYNC_AFTER" => Some("5".into()),
             "CFBSIDIAN_HIDDEN_PATHS" => Some("Trash, My/Private".into()),
             "CFBSIDIAN_PASSWORD_FILE" => Some(secret.path().display().to_string()),
             _ => None,
@@ -200,6 +210,7 @@ mod tests {
         .unwrap();
         let config = Config::new(table).unwrap();
         assert!(config.read_only);
+        assert_eq!(config.sync_after, 5);
         assert_eq!(config.hidden_paths, ["Trash", "My/Private"]);
         assert_eq!(config.storage.password, "from a secret");
         assert_eq!(config.storage.s3_region, "auto");

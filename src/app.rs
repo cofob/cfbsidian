@@ -1,4 +1,4 @@
-use std::{ops::Deref, sync::Arc};
+use std::{ops::Deref, sync::Arc, time::Instant};
 
 use tokio::sync::Mutex;
 
@@ -21,8 +21,8 @@ pub struct State {
     pub http: Http,
     pub bucket: Bucket,
     pub rules: Rules,
-    /// Only one change of the bucket or of the index at a time.
-    pub changes: Mutex<()>,
+    /// Only one change of the bucket or of the index at a time. The value is the start of the last complete sync.
+    pub changes: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]

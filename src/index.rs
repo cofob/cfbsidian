@@ -32,6 +32,14 @@ pub fn is_text(path: &str) -> bool {
     EXTENSIONS.contains(&extension(path).as_str())
 }
 
+/// What was different in the bucket.
+pub struct Synced {
+    pub changed: usize,
+    pub removed: usize,
+    /// Changed files that could not be loaded. The next sync tries them again.
+    pub failed: usize,
+}
+
 #[derive(Deserialize)]
 struct Known {
     path: String,
@@ -40,8 +48,20 @@ struct Known {
 
 impl App {
     /// Compares the bucket with the index, and loads what is different.
-    pub async fn sync(&self) -> Result<()> {
-        let _guard = self.changes.lock().await;
+    pub async fn sync(&self) -> Result<Synced> {
+        self.sync_locked(&mut *self.changes.lock().await).await
+    }
+
+    /// Does the same, but only if the last time was too long ago. Of several calls at once, only the first one works.
+    pub async fn sync_if_old(&self) -> Result<()> {
+        let mut last = self.changes.lock().await;
+        if last.is_some_and(|last| last.elapsed().as_secs() < self.config.sync_after) {
+            return Ok(());
+        }
+        self.sync_locked(&mut last).await.map(drop)
+    }
+
+    async fn sync_locked(&self, last: &mut Option<Instant>) -> Result<Synced> {
         let start = Instant::now();
         let mut objects = self.bucket.list().await?;
         let known: Vec<Known> = self.db.all(sql!("SELECT path, version FROM file")).await?;
@@ -50,7 +70,7 @@ impl App {
 
         let mut known: HashMap<String, String> = known.into_iter().map(|file| (file.path, file.version)).collect();
         objects.retain(|object| known.remove(&object.path).as_ref() != Some(&object.version));
-        let changed = objects.len();
+        let mut result = Synced { changed: objects.len(), removed: known.len(), failed: 0 };
         for path in known.keys() {
             if self.rules.is_hidden(path) {
                 // The configuration is new. This is no reason to keep the text.
@@ -74,13 +94,18 @@ impl App {
                 // It disappeared after the list.
                 Ok(None) => {}
                 // The next run tries it again.
-                Err(error) => tracing::warn!("cannot load a file with {} bytes: {error:#}", object.size),
+                Err(error) => {
+                    result.failed += 1;
+                    tracing::warn!("cannot load a file with {} bytes: {error:#}", object.size);
+                }
             }
         }
-        if changed + known.len() > 0 {
-            tracing::info!("{changed} files changed and {} disappeared in {:?}", known.len(), start.elapsed());
+        let Synced { changed, removed, .. } = result;
+        if changed + removed > 0 {
+            tracing::info!("{changed} files changed and {removed} disappeared in {:?}", start.elapsed());
         }
-        Ok(())
+        *last = Some(start);
+        Ok(result)
     }
 
     /// Stores the present version of a file. The caller holds the lock.

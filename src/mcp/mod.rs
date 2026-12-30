@@ -131,12 +131,20 @@ async fn call_tool(app: &App, access: Access, request: &Request) -> Result<Value
         return Err(Failure::invalid("This connection can only read. It needs the scope write."));
     }
     let arguments = request.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let is_old = tool.needs_all_files() && {
+        let result = app.sync_if_old().await;
+        result.inspect_err(|error| tracing::warn!("cannot read the bucket: {error:?}")).is_err()
+    };
     let call = Call { app: app.clone(), actor: access.actor };
     // An error goes to the model as text, so that it can correct the call.
-    Ok(tool
+    let mut result = tool
         .call(call, arguments)
         .await
-        .unwrap_or_else(|error| json!({ "content": [tools::text_block(&message(&error))], "isError": true })))
+        .unwrap_or_else(|error| json!({ "content": [tools::text_block(&message(&error))], "isError": true }));
+    if is_old && let Some(content) = result["content"].as_array_mut() {
+        content.push(tools::text_block("The storage did not answer, so the newest changes can be missing here."));
+    }
+    Ok(result)
 }
 
 fn message(error: &Error) -> String {
