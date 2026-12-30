@@ -170,7 +170,7 @@ async fn publishing_needs_its_own_right() {
     let (service, _, data, _) = start(&[("a.md", "text")]).await;
     let page = service.consent_page().await;
     assert!(page.contains(r#"name="publish" value="1">"#) && page.contains(r#"name="write" value="1" checked>"#));
-    for (rights, count) in [(&["write"][..], 18), (&["publish"], 13), (&[], 10)] {
+    for (rights, count) in [(&["write"][..], 19), (&["publish"], 14), (&[], 11)] {
         let client = connect_as(&service, rights, ProtocolVersion::V_2026_07_28).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{rights:?}");

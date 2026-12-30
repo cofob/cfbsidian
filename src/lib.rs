@@ -24,6 +24,7 @@ mod remotely_save;
 mod search;
 mod secret;
 pub mod setup;
+mod updates;
 mod vault;
 
 use std::time::Duration;

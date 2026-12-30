@@ -311,3 +311,46 @@ async fn the_bucket_is_read_when_a_tool_needs_it() {
     assert_eq!(result.structured_content.as_ref().unwrap()["files"].as_array().unwrap().len(), 3);
     assert!(block(&result, 1).contains("newest changes can be missing"));
 }
+
+#[tokio::test]
+async fn each_connection_has_its_own_updates() {
+    let service = Service::start_with(&[("a.md", "one\ntwo\n"), ("b.md", "b"), ("p.png", "p")], "sync_after = 0").await;
+    let (first, second) = (connect(&service).await, connect(&service).await);
+    let updates = async |client, arguments| {
+        let answer = ok(client, "read_updates", arguments).await;
+        let short =
+            |update: &Value| format!("{} {}", update["kind"].as_str().unwrap(), update["path"].as_str().unwrap());
+        (answer["updates"].as_array().unwrap().iter().map(short).collect::<Vec<_>>(), answer)
+    };
+    // The files were there before.
+    assert_eq!(updates(&first, json!({})).await.0, [""; 0]);
+
+    service.save("a.md", "one\n2\n").await;
+    ok(&second, "create_note", json!({ "path": "new.md", "text": "x" })).await;
+    ok(&second, "move_file", json!({ "path": "b.md", "new_path": "c.md" })).await;
+    service.save("p.png", "other").await;
+    let (list, answer) = updates(&first, json!({})).await;
+    assert_eq!(list, ["changed a.md", "created new.md", "moved c.md", "changed p.png"]);
+    let news = &answer["updates"];
+    assert_eq!((&news[0]["by"], &news[0]["diff"]), (&json!(["obsidian"]), &json!("@@ -1,2 +1,2 @@\n one\n-two\n+2\n")));
+    assert_eq!((&news[1]["by"], &news[2]["moved_from"]), (&json!(["mcp:Test"]), &json!("b.md")));
+    assert_eq!(updates(&first, json!({})).await.0, [""; 0]);
+
+    // The other connection has its own place, and it goes on after each page.
+    let (page, answer) = updates(&second, json!({ "limit": 3 })).await;
+    assert_eq!((page.len(), &answer["more"]), (3, &json!(true)));
+    let (page, answer) = updates(&second, json!({})).await;
+    assert_eq!((page, &answer["more"]), (vec!["changed p.png".to_owned()], &json!(false)));
+
+    // A date gives old updates again.
+    assert_eq!(updates(&first, json!({ "since": "2020-01-01" })).await.0.len(), 4);
+    assert_eq!(updates(&first, json!({ "since": "2100-01-01T00:00:00Z" })).await.0, [""; 0]);
+    service.device.delete("c.md").await.unwrap();
+    assert_eq!(updates(&first, json!({ "since": "2100-01-01" })).await.0, [""; 0]);
+    // The call above did not show it, so it is still new.
+    assert_eq!(updates(&first, json!({})).await.0, ["deleted c.md"]);
+    // The next one shows everything, so nothing is new after it.
+    assert_eq!(updates(&second, json!({ "since": "2020-01-01" })).await.0.len(), 4);
+    assert_eq!(updates(&second, json!({})).await.0, [""; 0]);
+    assert!(fails(&first, "read_updates", json!({ "since": "yesterday" })).await.contains("is not a time"));
+}

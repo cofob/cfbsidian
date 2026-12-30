@@ -17,6 +17,8 @@ use crate::{
 /// The approval behind a request of an MCP client.
 #[derive(Clone, Debug)]
 pub struct Access {
+    /// The connection.
+    pub grant: i64,
     /// `mcp:<client>`, for the history.
     pub actor: String,
     pub rights: Rights,
@@ -80,5 +82,5 @@ async fn access(app: &App, hash: &str) -> Result<Option<Access>> {
         app.db.run(sql!("UPDATE oauth_grant SET last_used_at = unixepoch() WHERE id = ?", found.id)).await?;
     }
     let actor = format!("mcp:{}", found.name);
-    Ok(Some(Access { actor, rights: Rights::new(&found.scope).and(Rights::possible(app)) }))
+    Ok(Some(Access { grant: found.id, actor, rights: Rights::new(&found.scope).and(Rights::possible(app)) }))
 }

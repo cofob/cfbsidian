@@ -11,7 +11,8 @@ use crate::{
     error::{Error, Result},
 };
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_init.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("../migrations/001_init.sql"), include_str!("../migrations/002_updates.sql")];
 
 /// One connection is enough for one person.
 #[derive(Clone)]

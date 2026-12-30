@@ -71,6 +71,7 @@ impl App {
         let mut statements: Vec<_> =
             ["session", "login_flow", "ticket", "oauth_request", "oauth_code", "oauth_token"].map(old).into();
         statements.extend([
+            sql!("DELETE FROM change WHERE at < unixepoch() - ? * 86400", HISTORY_DAYS),
             sql!("DELETE FROM revision WHERE replaced_at < unixepoch() - ? * 86400", HISTORY_DAYS),
             sql!(
                 "DELETE FROM oauth_grant WHERE NOT EXISTS (SELECT 1 FROM oauth_token WHERE grant_id = oauth_grant.id)

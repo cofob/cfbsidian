@@ -140,7 +140,7 @@ async fn call_tool(app: &App, access: Access, request: &Request) -> Result<Value
         let result = app.sync_if_old().await;
         result.inspect_err(|error| tracing::warn!("cannot read the bucket: {error:?}")).is_err()
     };
-    let call = Call { app: app.clone(), actor: access.actor };
+    let call = Call { app: app.clone(), grant: access.grant, actor: access.actor };
     // An error goes to the model as text, so that it can correct the call.
     let mut result = tool
         .call(call, arguments)

@@ -14,6 +14,7 @@ use crate::{
     markdown,
     path::{extension, fold, is_note, without_md},
     search,
+    updates::{self, Kind},
 };
 
 /// The actor of all changes that come from the devices.
@@ -66,6 +67,7 @@ impl App {
         let mut objects = self.bucket.list().await?;
         let known: Vec<Known> = self.db.all(sql!("SELECT path, version FROM file")).await?;
         ensure_files(&objects, known.len())?;
+        let is_first = known.is_empty();
         objects.retain(|object| !self.rules.is_hidden(&object.path));
 
         let mut known: HashMap<String, String> = known.into_iter().map(|file| (file.path, file.version)).collect();
@@ -104,6 +106,10 @@ impl App {
         if changed + removed > 0 {
             tracing::info!("{changed} files changed and {removed} disappeared in {:?}", start.elapsed());
         }
+        if is_first {
+            // The files were there before, so they are no news.
+            self.db.run(sql!("DELETE FROM change")).await?;
+        }
         *last = Some(start);
         Ok(result)
     }
@@ -117,8 +123,33 @@ impl App {
     }
 
     pub async fn save(&self, object: &Object, text: Option<&str>, actor: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Old {
+            version: String,
+            text: Option<String>,
+        }
+        let query = "SELECT version, text FROM file WHERE path = ?";
+        let old = self.db.optional::<Old>(sql!(query, object.path)).await?;
+        let (is_same, diff) = match (old, text) {
+            (Some(Old { text: Some(old), .. }), Some(new)) => (old == new, Some(updates::diff(&old, new))),
+            (Some(old), _) => (old.version == object.version, None),
+            (None, _) => (false, None),
+        };
+        let change = updates::remember(&object.path, Kind::Saved, diff, actor, object.modified);
+        self.write(object, text, actor, (!is_same).then_some(change)).await
+    }
+
+    /// Stores a file that has a new path.
+    pub async fn save_moved(&self, object: &Object, text: Option<&str>, actor: &str, from: &str) -> Result<()> {
+        let now = jiff::Timestamp::now().as_second();
+        let change = updates::remember(&object.path, Kind::MovedFrom(from), None, actor, now);
+        self.write(object, text, actor, Some(change)).await
+    }
+
+    async fn write(&self, object: &Object, text: Option<&str>, actor: &str, change: Option<Statement>) -> Result<()> {
         let path = &object.path;
-        let mut statements = vec![
+        let mut statements: Vec<Statement> = change.into_iter().collect();
+        statements.extend([
             keep(path, text, actor, false),
             sql!(
                 "INSERT INTO file (path, folded, size, version, modified, actor, text) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -140,7 +171,7 @@ impl App {
                 search::index(text.unwrap_or_default()),
                 path
             ),
-        ];
+        ]);
         if let Some(text) = text.filter(|_| is_note(path)) {
             let tags = markdown::parse(text).tags.into_iter();
             statements.extend(
@@ -152,6 +183,13 @@ impl App {
 
     /// Removes a file from the index, and keeps its text in the history.
     pub async fn remove(&self, path: &str, actor: &str) -> Result<()> {
+        let now = jiff::Timestamp::now().as_second();
+        self.db.run(updates::remember(path, Kind::Deleted, None, actor, now)).await?;
+        self.remove_moved(path, actor).await
+    }
+
+    /// Does the same for a file that is at another path now.
+    pub async fn remove_moved(&self, path: &str, actor: &str) -> Result<()> {
         let delete = sql!("DELETE FROM file WHERE path = ?", path);
         self.db.batch(vec![keep(path, None, actor, true), delete]).await.map(drop)
     }

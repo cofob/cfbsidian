@@ -17,6 +17,7 @@ use crate::{
     path::{fold, is_note, parent},
     publish::{self, Files, Options},
     search::Query,
+    updates::{self, Update},
     vault::{Entry, short},
 };
 
@@ -28,6 +29,8 @@ const MAX_ANSWER: usize = 60_000;
 /// Who calls a tool.
 pub struct Call {
     pub app: App,
+    /// The connection.
+    pub grant: i64,
     pub actor: String,
 }
 
@@ -234,6 +237,13 @@ object!(FileMove {
     /// The new path. With a slash at the end, it is a folder, and the file keeps its name.
     new_path: String,
 });
+object!(News {
+    /// Leave it out to get what is new since your last call. Otherwise a day, `2026-12-31` in UTC, or a time with a time
+    /// zone, `2026-12-31T09:00:00+01:00`.
+    since: Option<String>,
+    /// Files in the answer: 50 if you leave it out, and 200 at most.
+    limit: Option<usize>,
+});
 object!(Publish {
     /// Path of the note, or its name if no other note has it.
     path: String,
@@ -423,6 +433,31 @@ struct Deleted {
 }
 
 #[derive(Serialize, JsonSchema)]
+struct NewsList {
+    /// One for each file, the oldest first.
+    updates: Vec<NewsItem>,
+    /// There are more updates. Call the tool again without `since`.
+    more: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct NewsItem {
+    path: String,
+    /// `created`, `changed`, `moved`, or `deleted`.
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_from: Option<String>,
+    /// `obsidian` is a device of the owner, and `mcp:…` is an agent, also you.
+    by: Vec<String>,
+    /// The time of the last change.
+    at: String,
+    /// The differences of each change, one after another. It is missing for new files, for attachments, and if the answer
+    /// is too long. Then read the note.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    diff: String,
+}
+
+#[derive(Serialize, JsonSchema)]
 struct Shares {
     shares: Vec<ShareInfo>,
 }
@@ -550,6 +585,18 @@ tools! {
     /// also of deleted ones. Texts of agents are always there. Texts from the devices can be missing if they changed again soon.
     read note_history("Note history") = |call, input: HistoryRead| -> Content {
         history(&call.app, input).await
+    }
+
+    /// Tells what is new in the vault since the last call of this tool, or since a date: new, changed, moved, and deleted
+    /// files, with the differences in notes. The server remembers the last call for each connection. The first call
+    /// starts at the approval of the connection. Old updates stay for 90 days.
+    read read_updates("Read updates") = |call, input: News| -> NewsList {
+        let since = input.since.as_deref().map(updates::parse_time).transpose()?;
+        let news = call.app.updates(call.grant, since, input.limit.unwrap_or(50).clamp(1, 200)).await?;
+        let update = |Update { path, kind, moved_from, by, at, diff }| {
+            NewsItem { path, kind, moved_from, by, at: time(at), diff }
+        };
+        Ok(NewsList { updates: news.updates.into_iter().map(update).collect(), more: news.more })
     }
 
     /// Gets an attachment. Images come directly. All files also come as a link that works for 10 minutes without a
@@ -970,6 +1017,6 @@ mod tests {
             assert!(tool["description"].as_str().is_some_and(|text| text.len() > 20), "{tool}");
         }
         let count = |access| TOOLS.iter().filter(|tool| tool.access == access).count();
-        assert_eq!([count("read"), count("write"), count("publish")], [10, 8, 3]);
+        assert_eq!([count("read"), count("write"), count("publish")], [11, 8, 3]);
     }
 }

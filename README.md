@@ -62,11 +62,12 @@ Environment variables replace the values of `config.toml`: `CFBSIDIAN_S3_BUCKET`
 
 | | |
 |---|---|
-| Read | `list_files` `search_notes` `grep_notes` `read_note` `note_links` `list_tags` `note_history` `read_attachment` `vault_sync` |
+| Read | `list_files` `search_notes` `grep_notes` `read_note` `note_links` `list_tags` `note_history` `read_attachment` `read_updates` `vault_sync` |
 | Write | `create_note` `edit_note` `append_note` `write_note` `move_file` `delete_note` `restore_note` `create_upload_url` |
 | Publish | `publish_note` `update_share` `unpublish_note`, and `list_shares` for all clients |
 
 - `search_notes` knows the forms of Russian and English words.
+- `read_updates` tells what changed since its last call, with the differences. The server remembers the last call for each connection.
 - `edit_note` takes replacements or a unified diff. Wrong line numbers in a diff are not a problem if the place is clear.
 - `move_file` corrects the links in all notes.
 - Attachments cannot be deleted.

@@ -250,9 +250,9 @@ impl App {
         }
         let Some(mut object) = self.bucket.head(&to).await? else { return Err(Error::Conflict) };
         object.path.clone_from(&to);
-        self.save(&object, text.as_deref(), actor).await?;
+        self.save_moved(&object, text.as_deref(), actor, &from).await?;
         self.bucket.delete(&from).await?;
-        self.remove(&from, actor).await?;
+        self.remove_moved(&from, actor).await?;
         let new_files = self.files().await?;
 
         let (mut updated, mut failed) = (Vec::new(), Vec::new());
