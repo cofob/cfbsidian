@@ -1,0 +1,57 @@
+[package]
+name = "cfbsidian"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+aes = "0.8"
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "http2", "json", "query", "tokio"] }
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = { version = "0.29", default-features = false }
+crypto_secretbox = "0.1"
+eme-mode = "0.3"
+futures-util = "0.3"
+http = "1"
+inquire = "0.9"
+jiff = { version = "1", default-features = false, features = ["std"] }
+mime_guess = "2"
+object_store = { version = "0.14", default-features = false, features = ["aws-base", "reqwest", "ring", "tokio"] }
+openidconnect = { version = "4", default-features = false }
+percent-encoding = "2"
+rand = "0.9"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["form", "http2", "json", "rustls-no-provider", "stream"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+rust-stemmers = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+schemars = "1"
+scrypt = { version = "0.11", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1"
+tower-http = { version = "0.7", features = ["compression-gzip", "cors", "set-header", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-normalization = "0.1"
+url = "2"
+webpki-root-certs = "1"
+
+[dev-dependencies]
+rmcp = { version = "3.17", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
+tempfile = "3"
+async-trait = "0.1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

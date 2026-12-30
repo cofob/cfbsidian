@@ -1,0 +1,6 @@
+/target
+/data
+/result
+/config.toml
+.claude/
+.env
